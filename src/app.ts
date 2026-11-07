@@ -1,10 +1,13 @@
 import { Spreadsheet } from "./modules/db";
+import { Logger } from "./modules/log";
 
 const settingsRange = {
   customBoolean: "C3",
   customSheetName: "D4",
   autoSheetNameCells: ["D3", "E3", "F3"],
   autoSheetNameDelimiter: "D2",
+  sendEmail: "C6",
+  sendEmailWithPdf: "C8",
   pdf: {
     size: "D12",
     portrait: "D13",
@@ -30,54 +33,159 @@ const settingsRange = {
   },
 };
 
+const logger = new Logger();
+
 export function main() {}
 
+function getRequiredSheet(
+  spreadsheet: GoogleAppsScript.Spreadsheet.Spreadsheet,
+  sheetName: string,
+): GoogleAppsScript.Spreadsheet.Sheet {
+  const sheet = spreadsheet.getSheetByName(sheetName);
+  if (!sheet) {
+    logger.error("必須シートが見つかりません", { sheetName });
+    throw new Error(`Sheet not found: ${sheetName}`);
+  }
+  return sheet;
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function replacePlaceholders(
+  template: string,
+  values: Record<string, string>,
+): string {
+  let replaced = template;
+  Object.entries(values).forEach(([key, value]) => {
+    const escapedPlaceholder = escapeRegExp(`{{${key}}}`);
+    replaced = replaced.replace(new RegExp(escapedPlaceholder, "g"), value);
+  });
+  return replaced;
+}
+
 export function onOpen() {
-  SpreadsheetApp.getUi()
-    .createMenu("FormSheetMaker")
+  const ui = SpreadsheetApp.getUi();
+  ui.createMenu("FormSheetMaker")
     .addItem("PDF URLを生成", "testCreateUrlForPdf")
-    .addItem("質問を取得", "getFormQuestions")
+    .addSubMenu(
+      ui
+        .createMenu("質問を取得")
+        .addItem("質問をクリアして取得（上書き）", "writeFormQuestions")
+        .addItem("質問を取得（更新）", "updateFormQuestions"),
+    )
     .addToUi();
 }
 
-export function getFormQuestions(id: string) {
+interface FormQuestion {
+  title: string;
+}
+
+function getFormQuestionsFromForm(): FormQuestion[] {
   const spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
-  const form = FormApp.openById(id);
+  const formUrl = spreadsheet.getFormUrl();
+  if (!formUrl) {
+    logger.error(
+      "getFormQuestionsFromForm: フォームURLがスプレッドシートに紐付いていません",
+    );
+    throw new Error("No form linked to this spreadsheet.");
+  }
+  const form = FormApp.openByUrl(formUrl);
 
   if (!form) {
-    throw new Error(`Form with ID ${id} not found.`);
+    logger.error("getFormQuestionsFromForm: フォームを開けませんでした", {
+      formUrl,
+    });
+    throw new Error(`Form with URL ${formUrl} not found.`);
   }
 
-  const questionsSheet = spreadsheet.getSheetByName(
-    "★質問キー設定",
-  ) as GoogleAppsScript.Spreadsheet.Sheet;
+  const items = form.getItems();
+  const questions: FormQuestion[] = items.map((item) => ({
+    title: item.getTitle(),
+  }));
+
+  return questions;
+}
+
+export function getFormQuestions(): FormQuestion[] {
+  const questions = getFormQuestionsFromForm();
+  return questions;
+}
+
+export function writeFormQuestions() {
+  const spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
+  const questions = getFormQuestionsFromForm();
+  const questionsSheet = getRequiredSheet(spreadsheet, "★質問キー設定");
 
   questionsSheet.clearContents();
   questionsSheet.appendRow(["質問タイトル", "埋め込みキー"]);
   questionsSheet.appendRow(["タイムスタンプ", "timestamp"]);
   questionsSheet.appendRow(["メールアドレス", "email"]);
 
-  const items = form.getItems();
-  items.forEach((item) => {
-    const title = item.getTitle();
-    questionsSheet.appendRow([title, "未入力"]);
+  questions.forEach((q) => {
+    questionsSheet.appendRow([q.title, "未入力"]);
+  });
+  logger.log("質問キー設定シートを上書きしました", {
+    count: questions.length,
+  });
+}
+
+export function updateFormQuestions() {
+  const currentTitles = Array.from(
+    new Set(getFormQuestionsFromForm().map((question) => question.title)),
+  );
+  const currentTitleSet = new Set(currentTitles);
+  const reservedTitles = new Set(["タイムスタンプ", "メールアドレス"]);
+
+  const ss = new Spreadsheet().from(
+    SpreadsheetApp.getActiveSpreadsheet().getId(),
+  );
+  const questionsSheet = ss.at("★質問キー設定");
+  const existingTitles = Array.from(
+    new Set(
+      questionsSheet
+        .findAll()
+        .map((row) => row.質問タイトル)
+        .filter(
+          (title): title is string =>
+            typeof title === "string" &&
+            title !== "" &&
+            !reservedTitles.has(title),
+        ),
+    ),
+  );
+
+  const newQuestions = currentTitles.filter(
+    (title) => !existingTitles.includes(title),
+  );
+  newQuestions.forEach((title) => {
+    questionsSheet.insert({ 質問タイトル: title, 埋め込みキー: "未入力" });
+  });
+
+  const removedQuestions = existingTitles.filter(
+    (title) => !currentTitleSet.has(title),
+  );
+  removedQuestions.forEach((title) => {
+    questionsSheet.delete({ 質問タイトル: title });
+  });
+
+  logger.log("質問キー設定シートを更新しました", {
+    added: newQuestions.length,
+    removed: removedQuestions.length,
   });
 }
 
 export function ON_FORM_SUBMIT(e: GoogleAppsScript.Events.SheetsOnFormSubmit) {
   const spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
-  const settingsSheet = spreadsheet.getSheetByName(
-    "★設定",
-  ) as GoogleAppsScript.Spreadsheet.Sheet;
+  const settingsSheet = getRequiredSheet(spreadsheet, "★設定");
 
   // Replace Keys
-  console.log("Form submitted:", e.namedValues);
+  logger.log("フォーム送信を検知しました", { namedValues: e.namedValues });
   const renamedValues = replaceKeys(e.namedValues);
 
   // Create Sheet
-  const templateSheet = spreadsheet.getSheetByName(
-    "☆テンプレート",
-  ) as GoogleAppsScript.Spreadsheet.Sheet;
+  const templateSheet = getRequiredSheet(spreadsheet, "☆テンプレート");
   const newSheet = templateSheet.copyTo(spreadsheet);
 
   let newSheetName = "New Sheet";
@@ -121,10 +229,7 @@ export function ON_FORM_SUBMIT(e: GoogleAppsScript.Events.SheetsOnFormSubmit) {
       let cellValue = templateRange[row][col];
       if (typeof cellValue === "string") {
         // Look for placeholders in the format {{key}}
-        Object.entries(renamedValues).forEach(([key, value]) => {
-          const placeholder = `{{${key}}}`;
-          cellValue = cellValue.replace(new RegExp(placeholder, "g"), value);
-        });
+        cellValue = replacePlaceholders(cellValue, renamedValues);
         templateRange[row][col] = cellValue;
       }
     }
@@ -132,6 +237,21 @@ export function ON_FORM_SUBMIT(e: GoogleAppsScript.Events.SheetsOnFormSubmit) {
   newSheet
     .getRange(1, 1, templateRange.length, templateRange[0].length)
     .setValues(templateRange);
+
+  if (settingsSheet.getRange(settingsRange.sendEmail).getValue()) {
+    let blob: GoogleAppsScript.Base.Blob | undefined;
+    if (settingsSheet.getRange(settingsRange.sendEmailWithPdf).getValue()) {
+      const pdfOptions = getPdfOptions(templateSheet);
+      const url = createUrlForPdf(spreadsheet, pdfOptions);
+      const response = UrlFetchApp.fetch(url, {
+        headers: {
+          Authorization: `Bearer ${ScriptApp.getOAuthToken()}`,
+        },
+      });
+      blob = response.getBlob().setName(`${newSheetName}.pdf`);
+    }
+    sendAnswerMail(renamedValues.email, renamedValues, blob);
+  }
 }
 
 export function replaceKeys(namedValues: Record<string, string[]>) {
@@ -143,29 +263,22 @@ export function replaceKeys(namedValues: Record<string, string[]>) {
     Object.entries(namedValues)
       .map(([key, value]) => {
         const mapping = questionKeySheet.find({ 質問タイトル: key })[0];
-        if (
-          mapping &&
-          mapping["埋め込みキー"] &&
-          mapping["埋め込みキー"] !== "未入力"
-        ) {
-          return [mapping["埋め込みキー"] as string, value[0]];
+        const embeddedKey = mapping?.埋め込みキー;
+        if (embeddedKey && embeddedKey !== "未入力") {
+          return [embeddedKey as string, value[0]];
         }
         return undefined;
       })
       .filter((entry): entry is [string, string] => entry !== undefined),
   );
-  console.log("Renamed Values:", renamedValues);
   return renamedValues;
 }
 
 export function testCreateUrlForPdf() {
   const spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
-  const templateSheet = spreadsheet.getSheetByName(
-    "☆テンプレート",
-  ) as GoogleAppsScript.Spreadsheet.Sheet;
+  const templateSheet = getRequiredSheet(spreadsheet, "☆テンプレート");
   const pdfOptions = getPdfOptions(templateSheet);
   const url = createUrlForPdf(spreadsheet, pdfOptions);
-  console.log("PDF URL:", url);
   const script = `
 		<style>
 			body {
@@ -217,9 +330,7 @@ export function getPdfOptions(
   sheet: GoogleAppsScript.Spreadsheet.Sheet,
 ): PDFParams {
   const spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
-  const settingsSheet = spreadsheet.getSheetByName(
-    "★設定",
-  ) as GoogleAppsScript.Spreadsheet.Sheet;
+  const settingsSheet = getRequiredSheet(spreadsheet, "★設定");
   return {
     exportFormat: "pdf",
     format: "pdf",
@@ -271,7 +382,7 @@ export function createUrlForPdf(
   SpreadsheetApp.flush();
   const query = Object.keys(params)
     .map(
-      (key) => encodeURIComponent(key) + "=" + encodeURIComponent(params[key]),
+      (key) => `${encodeURIComponent(key)}=${encodeURIComponent(params[key])}`,
     )
     .join("&");
   return `https://docs.google.com/spreadsheets/d/${spreadsheet.getId()}/export?${query}`;
@@ -279,18 +390,19 @@ export function createUrlForPdf(
 
 export function sendAnswerMail(
   toEmailAddress: string,
-  blob: GoogleAppsScript.Base.Blob,
+  replacedValues: Record<string, string>,
+  blob?: GoogleAppsScript.Base.Blob,
 ) {
   const spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
-  const settingsSheet = spreadsheet.getSheetByName(
-    "★設定",
-  ) as GoogleAppsScript.Spreadsheet.Sheet;
-  const subject = settingsSheet
+  const settingsSheet = getRequiredSheet(spreadsheet, "★設定");
+  const subjectTemplate = settingsSheet
     .getRange(settingsRange.email.title)
     .getValue() as string;
-  const body = settingsSheet
+  const bodyTemplate = settingsSheet
     .getRange(settingsRange.email.body)
     .getValue() as string;
+  const subject = replacePlaceholders(subjectTemplate, replacedValues);
+  const body = replacePlaceholders(bodyTemplate, replacedValues);
   const cc = settingsSheet
     .getRange(settingsRange.email.cc)
     .getValue() as string;
@@ -301,6 +413,9 @@ export function sendAnswerMail(
   GmailApp.sendEmail(toEmailAddress, subject, body, {
     cc: cc,
     bcc: bcc,
-    attachments: [blob],
+    attachments: blob ? [blob] : [],
+  });
+  logger.log("回答メールを送信しました", {
+    to: toEmailAddress,
   });
 }

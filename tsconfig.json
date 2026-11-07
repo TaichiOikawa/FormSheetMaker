@@ -3,14 +3,8 @@
     "target": "es2022",
     "useDefineForClassFields": true,
     "module": "esnext",
-    "lib": [
-      "ES2022",
-      "DOM",
-      "DOM.Iterable"
-    ],
-    "types": [
-      "google-apps-script"
-    ],
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "types": ["google-apps-script"],
     "skipLibCheck": true,
     /* Bundler mode */
     "moduleResolution": "bundler",
@@ -26,18 +20,9 @@
     "noUncheckedSideEffectImports": true,
     // Aliases
     "paths": {
-      "@/*": [
-        "./src/*"
-      ],
-      "~/*": [
-        "./*"
-      ]
+      "@/*": ["./src/*"],
+      "~/*": ["./*"]
     }
   },
-  "include": [
-    "src",
-    "tests",
-    "types",
-    "./*.ts"
-  ]
+  "include": ["src", "tests", "types", "./*.ts"]
 }

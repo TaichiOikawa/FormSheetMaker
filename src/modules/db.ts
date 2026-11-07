@@ -226,12 +226,8 @@ export class Spreadsheet {
    * シート名でシートを作成または取得する。
    */
   createOrFindSheet(name: string, hI: number = 1): Sheet {
-    let sheetSource: GoogleAppsScript.Spreadsheet.Sheet;
-    try {
-      sheetSource = this.at(name).source;
-    } catch {
-      sheetSource = this.source.insertSheet(name);
-    }
+    const sheetSource =
+      this.source.getSheetByName(name) ?? this.source.insertSheet(name);
     return new Sheet(sheetSource, hI);
   }
 
